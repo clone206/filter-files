@@ -1,7 +1,45 @@
 use std::path::PathBuf;
-use std::{fs, io, path::Path};
+use std::{fs, io, io::ErrorKind, path::Path};
 
 use common_path::common_path_all;
+use log::warn;
+
+fn is_unexpanded_glob(path: &Path) -> bool {
+    if !looks_like_glob(path) {
+        return false;
+    }
+
+    // Only hit the filesystem when `*` or `?` is present.
+    // `symlink_metadata` is a single `lstat` (no symlink chasing),
+    // so broken symlinks named `link*` still count as existing entries.
+    matches!(
+        path.symlink_metadata(),
+        Err(err) if matches!(err.kind(), ErrorKind::NotFound | ErrorKind::InvalidInput)
+    )
+}
+
+fn looks_like_glob(path: &Path) -> bool {
+    let s = path.to_string_lossy();
+    s.contains('*') || s.contains('?')
+}
+
+pub fn rm_unexpanded_globs(inputs: &Vec<PathBuf>) -> Vec<PathBuf> {
+    inputs
+        .iter()
+        .filter(|input| {
+            if is_unexpanded_glob(input) {
+                warn!(
+                    "Unexpanded glob pattern detected in input: \"{}\". Skipping.",
+                    input.display()
+                );
+                false
+            } else {
+                true
+            }
+        })
+        .cloned()
+        .collect()
+}
 
 pub fn get_base_dir(inputs: &[PathBuf]) -> PathBuf {
     let base_dir = if inputs.len() == 1 {
@@ -48,7 +86,7 @@ pub fn find_by_exts(
                     .collect();
                 file_paths.extend(find_by_exts(&entries, recurse, exts)?);
             } else {
-                // Non-recursive: include only top-level files that are DSD
+                // Non-recursive: include only top-level files that match the specified extensions
                 for entry in fs::read_dir(path)? {
                     let entry_path = entry?.path();
                     if entry_path.is_file()
